@@ -13,15 +13,21 @@ import de.chojo.jdautil.util.MentionUtil;
 import de.chojo.jdautil.wrapper.EventContext;
 import de.chojo.repbot.dao.access.guild.reputation.sub.Wrapped;
 import de.chojo.repbot.dao.provider.GuildRepository;
+import de.chojo.repbot.dao.snapshots.wrapped.WrappedDonor;
 import de.chojo.repbot.dao.snapshots.wrapped.WrappedLogEntry;
 import de.chojo.repbot.dao.snapshots.wrapped.WrappedPeriod;
 import de.chojo.repbot.dao.snapshots.wrapped.WrappedReceiver;
 import de.chojo.repbot.util.Colors;
+import net.dv8tion.jda.api.EmbedBuilder;
+import net.dv8tion.jda.api.JDA;
 import net.dv8tion.jda.api.entities.Guild;
 import net.dv8tion.jda.api.entities.Member;
+import net.dv8tion.jda.api.entities.Message;
 import net.dv8tion.jda.api.entities.MessageEmbed;
 import net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent;
+import net.dv8tion.jda.api.exceptions.ErrorResponseException;
 import net.dv8tion.jda.api.utils.FileUpload;
+import net.dv8tion.jda.api.utils.ImageProxy;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 
@@ -35,6 +41,7 @@ import java.time.ZoneOffset;
 import java.time.format.TextStyle;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -52,6 +59,7 @@ public class Show implements SlashHandler {
     private static final int TOP_SIZE = 10;
     // Discord allows to request up to 100 members at once.
     private static final int MEMBER_CHUNK_SIZE = 100;
+    private static final int AVATAR_SIZE = 1024;
     private static final String MESSAGE_LINK = "https://discord.com/channels/%s/%s/%s";
 
     private final GuildRepository guildRepository;
@@ -80,8 +88,10 @@ public class Show implements SlashHandler {
         var locale = Locale.forLanguageTag(localizer.localizer().getGuildLocale(guild).getLocale());
         var embeds = new ArrayList<MessageEmbed>();
         embeds.add(summaryEmbed(wrapped, summary, localizer, locale));
-        embeds.add(receiverEmbed(wrapped, localizer));
-        embeds.add(donorEmbed(wrapped, localizer));
+        var receivers = wrapped.topReceivers(TOP_SIZE);
+        var donors = wrapped.topDonors(TOP_SIZE);
+        embeds.add(receiverEmbed(wrapped, receivers, localizer));
+        embeds.add(donorEmbed(wrapped, donors, localizer));
         embeds.add(locationEmbed(wrapped, localizer));
 
         var file = createLogFile(guild, wrapped);
@@ -89,9 +99,66 @@ public class Show implements SlashHandler {
             event.getHook().editOriginalEmbeds(embeds)
                  .setContent(localizer.localize("command.wrapped.message.logTooLarge"))
                  .complete();
-            return;
+        } else {
+            event.getHook().editOriginalEmbeds(embeds).setFiles(file).complete();
         }
-        event.getHook().editOriginalEmbeds(embeds).setFiles(file).complete();
+
+        sendUsers(event, wrapped, receivers, donors, localizer);
+    }
+
+    /**
+     * Sends the users of both rankings with their display name and avatar.
+     * An embed can only show a single avatar next to a name. Therefore, every user gets an own embed.
+     */
+    private void sendUsers(SlashCommandInteractionEvent event, Wrapped wrapped, List<WrappedReceiver> receivers, List<WrappedDonor> donors, LocalizationContext localizer) {
+        var placements = new LinkedHashMap<Long, List<String>>();
+        receivers.forEach(entry -> placements.computeIfAbsent(entry.userId(), id -> new ArrayList<>())
+                                             .add(placement("command.wrapped.message.users.receiver", entry.rank(), entry.upvotes(), localizer)));
+        donors.forEach(entry -> placements.computeIfAbsent(entry.userId(), id -> new ArrayList<>())
+                                          .add(placement("command.wrapped.message.users.donor", entry.rank(), entry.upvotes(), localizer)));
+        if (placements.isEmpty()) return;
+
+        var members = retrieveMembers(event.getGuild(), List.copyOf(placements.keySet()));
+        var embeds = new ArrayList<MessageEmbed>();
+        placements.forEach((id, lines) -> embeds.add(userEmbed(event.getJDA(), id, members.get(id), lines)));
+
+        for (var start = 0; start < embeds.size(); start += Message.MAX_EMBED_COUNT) {
+            var message = event.getHook()
+                               .sendMessageEmbeds(embeds.subList(start, Math.min(embeds.size(), start + Message.MAX_EMBED_COUNT)))
+                               .setEphemeral(true);
+            if (start == 0) {
+                message.setContent(localizer.localize("command.wrapped.message.users.title", Replacement.create("YEAR", wrapped.year())));
+            }
+            message.complete();
+        }
+    }
+
+    private static String placement(String key, long rank, long upvotes, LocalizationContext localizer) {
+        return localizer.localize(key, Replacement.create("RANK", rank), Replacement.create("COUNT", upvotes));
+    }
+
+    private static MessageEmbed userEmbed(JDA jda, long id, Member member, List<String> placements) {
+        String name = String.valueOf(id);
+        ImageProxy avatar = null;
+        if (member != null) {
+            name = member.getEffectiveName();
+            avatar = member.getEffectiveAvatar();
+        } else {
+            try {
+                // The user left the guild
+                var user = jda.retrieveUserById(id).complete();
+                name = user.getEffectiveName();
+                avatar = user.getEffectiveAvatar();
+            } catch (ErrorResponseException e) {
+                log.debug("Could not retrieve user {}", id, e);
+            }
+        }
+        // Names are chosen by users and must not be localized. That's why this is not a localized builder.
+        return new EmbedBuilder()
+                .setColor(Colors.Pastel.ORANGE)
+                .setAuthor(name, avatar == null ? null : avatar.getUrl(AVATAR_SIZE), avatar == null ? null : avatar.getUrl())
+                .setDescription(MentionUtil.user(id) + "\n" + String.join("\n", placements))
+                .build();
     }
 
     private MessageEmbed summaryEmbed(Wrapped wrapped, List<WrappedPeriod> summary, LocalizationContext localizer, Locale locale) {
@@ -138,8 +205,7 @@ public class Show implements SlashHandler {
         return "```\n" + String.join("\n", lines) + "\n```";
     }
 
-    private MessageEmbed receiverEmbed(Wrapped wrapped, LocalizationContext localizer) {
-        var receivers = wrapped.topReceivers(TOP_SIZE);
+    private MessageEmbed receiverEmbed(Wrapped wrapped, List<WrappedReceiver> receivers, LocalizationContext localizer) {
         var lines = receivers.stream()
                              .map(entry -> "`%2d` **|** %s ➜ 👍 **%d** 👎 %d ⭐ %d%s".formatted(entry.rank(), MentionUtil.user(entry.userId()),
                                      entry.upvotes(), entry.downvotes(), entry.reputation(), entry.newcomer() ? " 🆕" : ""))
@@ -155,10 +221,10 @@ public class Show implements SlashHandler {
                 .build();
     }
 
-    private MessageEmbed donorEmbed(Wrapped wrapped, LocalizationContext localizer) {
-        var lines = wrapped.topDonors(TOP_SIZE).stream()
-                           .map(entry -> "`%2d` **|** %s ➜ 👍 **%d**".formatted(entry.rank(), MentionUtil.user(entry.userId()), entry.upvotes()))
-                           .toList();
+    private MessageEmbed donorEmbed(Wrapped wrapped, List<WrappedDonor> donors, LocalizationContext localizer) {
+        var lines = donors.stream()
+                          .map(entry -> "`%2d` **|** %s ➜ 👍 **%d**".formatted(entry.rank(), MentionUtil.user(entry.userId()), entry.upvotes()))
+                          .toList();
         return embed(wrapped, localizer, "command.wrapped.message.donors.title")
                 .setColor(Colors.Pastel.GREEN)
                 .setDescription(joinLines(lines))
@@ -218,20 +284,27 @@ public class Show implements SlashHandler {
                          .distinct()
                          .boxed()
                          .toList();
-        var names = new HashMap<Long, String>();
+        return retrieveMembers(guild, ids).values().stream()
+                                          .collect(Collectors.toMap(Member::getIdLong, member -> member.getUser().getName()));
+    }
+
+    /**
+     * Retrieves members by id. Users which are not on the guild are missing in the result.
+     */
+    private static Map<Long, Member> retrieveMembers(Guild guild, List<Long> ids) {
+        var members = new HashMap<Long, Member>();
         for (var start = 0; start < ids.size(); start += MEMBER_CHUNK_SIZE) {
             var chunk = ids.subList(start, Math.min(ids.size(), start + MEMBER_CHUNK_SIZE));
             try {
-                for (Member member : guild.retrieveMembersByIds(chunk).setTimeout(Duration.ofSeconds(10)).get()) {
-                    names.put(member.getIdLong(), member.getUser().getName());
-                }
+                guild.retrieveMembersByIds(chunk).setTimeout(Duration.ofSeconds(10)).get()
+                     .forEach(member -> members.put(member.getIdLong(), member));
             } catch (RuntimeException e) {
-                // Names are optional. The id is always part of the export.
-                log.warn("Could not resolve member names on guild {}", guild.getIdLong(), e);
-                return names;
+                // Members are only used to show names. The id is always available.
+                log.warn("Could not retrieve members on guild {}", guild.getIdLong(), e);
+                break;
             }
         }
-        return names;
+        return members;
     }
 
     private static byte[] zip(String fileName, byte[] content) {
