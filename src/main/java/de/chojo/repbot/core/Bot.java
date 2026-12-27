@@ -39,6 +39,7 @@ import de.chojo.repbot.commands.setup.Setup;
 import de.chojo.repbot.commands.supporter.Supporter;
 import de.chojo.repbot.commands.thankwords.Thankwords;
 import de.chojo.repbot.commands.top.Top;
+import de.chojo.repbot.commands.wrapped.Wrapped;
 import de.chojo.repbot.config.Configuration;
 import de.chojo.repbot.exceptions.MissingSupportTier;
 import de.chojo.repbot.listener.LogListener;
@@ -244,6 +245,7 @@ public class Bot {
                                     new Messages(guilds),
                                     botAdmin,
                                     new Ranking(guilds, configuration),
+                                    new Wrapped(guilds),
                                     new Supporter(premiumService, configuration, guilds))
                             .withMessages(new MessageLog(guilds))
                             .withUsers(new UserReceived(guilds, configuration),

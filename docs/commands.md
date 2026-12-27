@@ -18,4 +18,5 @@ Team commands are:
 - `locale` - Change the bot locale
 - `log` - Get the recent donated or received reputation of a user. Or reputation information about a message.
 - `scan` - Scan a channel for reputation messages.
+- `wrapped` - Reputation summary of a year with an export of all votes.
 - `prune` - Remove all reputations or a user or of users which are no longer on the guild (Removal of leaving users will be handled by us automatically. You won't need this normally)
