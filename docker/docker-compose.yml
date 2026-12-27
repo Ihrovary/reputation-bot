@@ -2,7 +2,7 @@ version: '3.7'
 
 services:
   app:
-    image: ghcr.io/rainbowdashlabs/reputation-bot:latest
+    image: ghcr.io/ihrovary/reputation-bot:latest
     networks:
       - repbot
     depends_on:

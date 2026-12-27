@@ -22,15 +22,6 @@ jobs:
       packages: write
 
     steps:
-      - name: Wait for checks to succeed
-        uses: lewagon/wait-on-check-action@master
-        with:
-          ref: ${{ github.ref }}
-          check-name: 'Docker build'
-          running-workflow-name: 'Verify'
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-          allowed-conclusions: success
-      
       - uses: actions/checkout@v5
 
       - uses: gradle/actions/wrapper-validation@v5
@@ -48,7 +39,9 @@ jobs:
         with:
           images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=raw,value=latest
+            type=raw,value=latest,enable=${{ github.ref_type == 'tag' }}
+            type=ref,event=tag
+            type=ref,event=branch
             type=sha
 
       - name: Build and push Docker image
