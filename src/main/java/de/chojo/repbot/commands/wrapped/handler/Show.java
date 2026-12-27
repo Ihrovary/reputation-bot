@@ -15,12 +15,14 @@ import de.chojo.repbot.dao.access.guild.reputation.sub.Wrapped;
 import de.chojo.repbot.dao.provider.GuildRepository;
 import de.chojo.repbot.dao.snapshots.wrapped.WrappedLogEntry;
 import de.chojo.repbot.dao.snapshots.wrapped.WrappedPeriod;
+import de.chojo.repbot.dao.snapshots.wrapped.WrappedReceiver;
 import de.chojo.repbot.util.Colors;
 import net.dv8tion.jda.api.entities.Guild;
 import net.dv8tion.jda.api.entities.Member;
 import net.dv8tion.jda.api.entities.MessageEmbed;
 import net.dv8tion.jda.api.events.interaction.command.SlashCommandInteractionEvent;
 import net.dv8tion.jda.api.utils.FileUpload;
+import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 
 import java.io.ByteArrayOutputStream;
@@ -38,6 +40,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import java.util.stream.LongStream;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
@@ -47,7 +50,6 @@ import static org.slf4j.LoggerFactory.getLogger;
 public class Show implements SlashHandler {
     private static final Logger log = getLogger(Show.class);
     private static final int TOP_SIZE = 10;
-    private static final int BAR_SIZE = 6;
     // Discord allows to request up to 100 members at once.
     private static final int MEMBER_CHUNK_SIZE = 100;
     private static final String MESSAGE_LINK = "https://discord.com/channels/%s/%s/%s";
@@ -109,22 +111,30 @@ public class Show implements SlashHandler {
 
     private String monthTable(int year, List<WrappedPeriod> periods, LocalizationContext localizer, Locale locale) {
         var months = periods.stream().collect(Collectors.toMap(WrappedPeriod::month, Function.identity()));
-        var max = Math.max(1, periods.stream().mapToLong(WrappedPeriod::upvotes).max().orElse(1));
-        var format = "%-5s %-" + BAR_SIZE + "s %5s %4s %4s %4s";
-
-        var lines = new ArrayList<String>();
-        lines.add(format.formatted("", "", "+", "-",
+        var rows = new ArrayList<List<String>>();
+        rows.add(List.of("", "+", "-",
                 localizer.localize("command.wrapped.message.summary.donorsShort"),
                 localizer.localize("command.wrapped.message.summary.receiversShort")));
         for (var month : Month.values()) {
             // Do not show months which are not reached yet.
             if (YearMonth.of(year, month).isAfter(YearMonth.now(ZoneOffset.UTC))) break;
             var period = months.getOrDefault(month.getValue(), WrappedPeriod.empty(month.getValue()));
-            lines.add(format.formatted(
-                    month.getDisplayName(TextStyle.SHORT_STANDALONE, locale),
-                    "█".repeat((int) Math.ceil((double) period.upvotes() / max * BAR_SIZE)),
-                    period.upvotes(), period.downvotes(), period.donors(), period.receivers()));
+            rows.add(List.of(month.getDisplayName(TextStyle.SHORT_STANDALONE, locale),
+                    String.valueOf(period.upvotes()), String.valueOf(period.downvotes()),
+                    String.valueOf(period.donors()), String.valueOf(period.receivers())));
         }
+
+        // Keep the table as narrow as possible, since lines get wrapped on mobile devices.
+        var widths = IntStream.range(0, rows.get(0).size())
+                              .map(column -> rows.stream().mapToInt(row -> row.get(column).length()).max().orElse(0))
+                              .toArray();
+        var lines = rows.stream()
+                        .map(row -> IntStream.range(0, widths.length)
+                                             .mapToObj(column -> column == 0
+                                                     ? StringUtils.rightPad(row.get(column), widths[column])
+                                                     : StringUtils.leftPad(row.get(column), widths[column]))
+                                             .collect(Collectors.joining(" ")))
+                        .toList();
         return "```\n" + String.join("\n", lines) + "\n```";
     }
 
@@ -134,13 +144,15 @@ public class Show implements SlashHandler {
                              .map(entry -> "`%2d` **|** %s ➜ 👍 **%d** 👎 %d ⭐ %d%s".formatted(entry.rank(), MentionUtil.user(entry.userId()),
                                      entry.upvotes(), entry.downvotes(), entry.reputation(), entry.newcomer() ? " 🆕" : ""))
                              .toList();
-        var builder = embed(wrapped, localizer, "command.wrapped.message.receivers.title")
+        var hasNewcomer = receivers.stream().anyMatch(WrappedReceiver::newcomer);
+        var legend = hasNewcomer
+                ? "$command.wrapped.message.receivers.legendNewcomer$"
+                : "$command.wrapped.message.receivers.legend$";
+        // Not using the footer here, because emojis are not rendered properly there.
+        return embed(wrapped, localizer, "command.wrapped.message.receivers.title")
                 .setColor(Colors.Pastel.YELLOW)
-                .setDescription(joinLines(lines));
-        var hasNewcomer = receivers.stream().anyMatch(entry -> entry.newcomer());
-        return builder.setFooter(hasNewcomer
-                ? "command.wrapped.message.receivers.legendNewcomer"
-                : "command.wrapped.message.receivers.legend").build();
+                .setDescription(joinLines(lines) + "\n-# " + legend)
+                .build();
     }
 
     private MessageEmbed donorEmbed(Wrapped wrapped, LocalizationContext localizer) {
