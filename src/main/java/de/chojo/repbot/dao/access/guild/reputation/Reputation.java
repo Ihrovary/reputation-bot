@@ -13,6 +13,7 @@ import de.chojo.repbot.dao.access.guild.reputation.sub.Analyzer;
 import de.chojo.repbot.dao.access.guild.reputation.sub.Log;
 import de.chojo.repbot.dao.access.guild.reputation.sub.Rankings;
 import de.chojo.repbot.dao.access.guild.reputation.sub.RepUser;
+import de.chojo.repbot.dao.access.guild.reputation.sub.Wrapped;
 import de.chojo.repbot.dao.components.GuildHolder;
 import de.chojo.repbot.dao.snapshots.GuildReputationStats;
 import net.dv8tion.jda.api.entities.Guild;
@@ -94,6 +95,16 @@ public class Reputation  implements GuildHolder {
 
     public Rankings ranking() {
         return rankings;
+    }
+
+    /**
+     * Get the reputation data of a year.
+     *
+     * @param year calendar year
+     * @return access to the data of the year
+     */
+    public Wrapped wrapped(int year) {
+        return new Wrapped(this, year);
     }
 
     public RepGuild repGuild() {
